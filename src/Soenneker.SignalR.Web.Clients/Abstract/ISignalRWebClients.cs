@@ -11,6 +11,7 @@ namespace Soenneker.SignalR.Web.Clients.Abstract;
 /// callers must not dispose them independently. In singleton registrations, identifiers must include
 /// tenant and user identity whenever credentials or subscriptions differ. Prefer scoped registration
 /// for user sessions. Remove entries only after their consumers stop using them.
+/// In browser applications use asynchronous disposal so cleanup can finish without blocking.
 /// </summary>
 public interface ISignalRWebClients : IAsyncDisposable, IDisposable
 {
@@ -30,6 +31,8 @@ public interface ISignalRWebClients : IAsyncDisposable, IDisposable
     /// <param name="options">Options used when creating a client. Conflicting options are rejected by default when the identifier exists. Omit options to retrieve an existing entry.</param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
     /// <returns>The SignalR web client.</returns>
+    /// <exception cref="InvalidOperationException">In a browser, the requested entry is still being removed.</exception>
+    [Obsolete("Use await Get to avoid blocking during client removal.")]
     SignalRWebClient GetSync(string id, SignalRWebClientOptions? options = null, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -43,5 +46,7 @@ public interface ISignalRWebClients : IAsyncDisposable, IDisposable
     /// Synchronously removes and disposes a SignalR web client by its identifier.
     /// </summary>
     /// <param name="id">The identifier of the SignalR web client to remove.</param>
+    /// <exception cref="PlatformNotSupportedException">Synchronous removal is unavailable in browsers.</exception>
+    [Obsolete("Use await Remove to avoid blocking during client removal.")]
     void RemoveSync(string id);
 }

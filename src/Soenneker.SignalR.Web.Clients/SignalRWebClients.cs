@@ -28,7 +28,10 @@ public sealed class SignalRWebClients : ISignalRWebClients
         _rejectConflicts = options.RejectConfigurationConflicts;
     }
 
-    public async ValueTask<SignalRWebClient> Get(string id, SignalRWebClientOptions? options = null, CancellationToken cancellationToken = default)
+    public ValueTask<SignalRWebClient> Get(string id, SignalRWebClientOptions? options = null, CancellationToken cancellationToken = default) =>
+        GetCore(id, options, cancellationToken, waitForRemoval: true);
+
+    private async ValueTask<SignalRWebClient> GetCore(string id, SignalRWebClientOptions? options, CancellationToken cancellationToken, bool waitForRemoval)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         while (true)
@@ -42,18 +45,19 @@ public sealed class SignalRWebClients : ISignalRWebClients
                 {
                     if (entry.Removal == null)
                     {
-                        if (options != null && _rejectConflicts && !entry.Configuration.Matches(options))
+                        if (options != null && _rejectConflicts && !entry.Configuration.Equals(options))
                             throw new InvalidOperationException("This identifier is registered with different options. Remove it before changing configuration, or use a separate tenant/user identifier.");
                         return entry.Client;
                     }
+                    if (!waitForRemoval) throw new InvalidOperationException("Client removal is in progress. Await Get instead.");
                     removing = entry.Removal;
                 }
                 else
                 {
                     ArgumentNullException.ThrowIfNull(options);
                     if (_clients.Count >= _capacity) throw new InvalidOperationException("The SignalR client collection is at capacity. Remove an unused client before adding another.");
-                    var configuration = new ClientConfiguration(options);
-                    var client = new SignalRWebClient(configuration.Options);
+                    var configuration = (SignalRWebClientOptions)options.Clone();
+                    var client = new SignalRWebClient(configuration);
                     _clients.Add(id, new ClientEntry(client, configuration));
                     return client;
                 }
@@ -62,8 +66,9 @@ public sealed class SignalRWebClients : ISignalRWebClients
         }
     }
 
+    [Obsolete("Use await Get to avoid blocking during client removal.")]
     public SignalRWebClient GetSync(string id, SignalRWebClientOptions? options = null, CancellationToken cancellationToken = default) =>
-        Get(id, options, cancellationToken).AsTask().GetAwaiter().GetResult();
+        GetCore(id, options, cancellationToken, waitForRemoval: !OperatingSystem.IsBrowser()).AsTask().GetAwaiter().GetResult();
 
     public async ValueTask<bool> Remove(string id)
     {
@@ -91,7 +96,12 @@ public sealed class SignalRWebClients : ISignalRWebClients
         }
     });
 
-    public void RemoveSync(string id) => Remove(id).AsTask().GetAwaiter().GetResult();
+    [Obsolete("Use await Remove to avoid blocking during client removal.")]
+    public void RemoveSync(string id)
+    {
+        if (OperatingSystem.IsBrowser()) throw new PlatformNotSupportedException("Await Remove in browser applications.");
+        Remove(id).AsTask().GetAwaiter().GetResult();
+    }
 
     public ValueTask DisposeAsync()
     {
@@ -104,5 +114,12 @@ public sealed class SignalRWebClients : ISignalRWebClients
         }
     }
 
-    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+    [Obsolete("Use await DisposeAsync or await using to avoid blocking during shutdown.")]
+    public void Dispose()
+    {
+        var disposal = DisposeAsync();
+        if (OperatingSystem.IsBrowser() && !disposal.IsCompleted)
+            throw new PlatformNotSupportedException("Cleanup is in progress. Await DisposeAsync in browser applications.");
+        disposal.AsTask().GetAwaiter().GetResult();
+    }
 }
