@@ -5,6 +5,7 @@
         <Nullable>enable</Nullable>
         <Platforms>AnyCPU</Platforms>
         <NoWarn>$(NoWarn);1591</NoWarn>
+        <Features>$(Features);runtime-async=on</Features>
     </PropertyGroup>
 
     <PropertyGroup>
