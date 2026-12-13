@@ -66,10 +66,6 @@ public sealed class SignalRWebClients : ISignalRWebClients
         }
     }
 
-    [Obsolete("Use await Get to avoid blocking during client removal.")]
-    public SignalRWebClient GetSync(string id, SignalRWebClientOptions? options = null, CancellationToken cancellationToken = default) =>
-        GetCore(id, options, cancellationToken, waitForRemoval: !OperatingSystem.IsBrowser()).AsTask().GetAwaiter().GetResult();
-
     public async ValueTask<bool> Remove(string id)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
@@ -96,13 +92,6 @@ public sealed class SignalRWebClients : ISignalRWebClients
         }
     });
 
-    [Obsolete("Use await Remove to avoid blocking during client removal.")]
-    public void RemoveSync(string id)
-    {
-        if (OperatingSystem.IsBrowser()) throw new PlatformNotSupportedException("Await Remove in browser applications.");
-        Remove(id).AsTask().GetAwaiter().GetResult();
-    }
-
     public ValueTask DisposeAsync()
     {
         lock (_gate)
@@ -112,14 +101,5 @@ public sealed class SignalRWebClients : ISignalRWebClients
             _disposal = Task.WhenAll(_clients.Select(pair => BeginRemove(pair.Key, pair.Value)).ToArray());
             return new ValueTask(_disposal);
         }
-    }
-
-    [Obsolete("Use await DisposeAsync or await using to avoid blocking during shutdown.")]
-    public void Dispose()
-    {
-        var disposal = DisposeAsync();
-        if (OperatingSystem.IsBrowser() && !disposal.IsCompleted)
-            throw new PlatformNotSupportedException("Cleanup is in progress. Await DisposeAsync in browser applications.");
-        disposal.AsTask().GetAwaiter().GetResult();
     }
 }
