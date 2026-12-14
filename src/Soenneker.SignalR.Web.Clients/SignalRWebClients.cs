@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Soenneker.SignalR.Web.Client;
@@ -98,7 +97,12 @@ public sealed class SignalRWebClients : ISignalRWebClients
         {
             if (_disposal != null) return new ValueTask(_disposal);
             _disposed = true;
-            _disposal = Task.WhenAll(_clients.Select(pair => BeginRemove(pair.Key, pair.Value)).ToArray());
+            var removals = new Task[_clients.Count];
+            int index = 0;
+            foreach (var pair in _clients)
+                removals[index++] = BeginRemove(pair.Key, pair.Value);
+
+            _disposal = Task.WhenAll(removals);
             return new ValueTask(_disposal);
         }
     }
