@@ -27,10 +27,22 @@ public sealed class SignalRWebClients : ISignalRWebClients
         _rejectConflicts = options.RejectConfigurationConflicts;
     }
 
-    public ValueTask<SignalRWebClient> Get(string id, SignalRWebClientOptions? options = null, CancellationToken cancellationToken = default) =>
-        GetCore(id, options, cancellationToken, waitForRemoval: true);
+    public ValueTask<SignalRWebClient> Get(string id, SignalRWebClientOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        // Registered identifiers were already validated. Keep removal waits and registration on the asynchronous path.
+        if (options is null && id is not null && !cancellationToken.IsCancellationRequested)
+        {
+            lock (_gate)
+            {
+                if (!_disposed && _clients.TryGetValue(id, out ClientEntry? entry) && entry.Removal is null)
+                    return new ValueTask<SignalRWebClient>(entry.Client);
+            }
+        }
 
-    private async ValueTask<SignalRWebClient> GetCore(string id, SignalRWebClientOptions? options, CancellationToken cancellationToken, bool waitForRemoval)
+        return GetCore(id, options, cancellationToken);
+    }
+
+    private async ValueTask<SignalRWebClient> GetCore(string? id, SignalRWebClientOptions? options, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         while (true)
@@ -48,7 +60,6 @@ public sealed class SignalRWebClients : ISignalRWebClients
                             throw new InvalidOperationException("This identifier is registered with different options. Remove it before changing configuration, or use a separate tenant/user identifier.");
                         return entry.Client;
                     }
-                    if (!waitForRemoval) throw new InvalidOperationException("Client removal is in progress. Await Get instead.");
                     removing = entry.Removal;
                 }
                 else
@@ -97,6 +108,12 @@ public sealed class SignalRWebClients : ISignalRWebClients
         {
             if (_disposal != null) return new ValueTask(_disposal);
             _disposed = true;
+            if (_clients.Count == 0)
+            {
+                _disposal = Task.CompletedTask;
+                return ValueTask.CompletedTask;
+            }
+
             var removals = new Task[_clients.Count];
             int index = 0;
             foreach (var pair in _clients)
