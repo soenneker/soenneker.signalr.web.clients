@@ -12,6 +12,21 @@ public sealed class SignalRWebClientsTests
     private static SignalRWebClientOptions Options() => new() { HubUrl = "http://localhost/hub" };
 
     [Test]
+    public async ValueTask Promotion_preserves_case_sensitive_identity_capacity_and_removal(CancellationToken cancellationToken)
+    {
+        await using var clients = new SignalRWebClients(new() { Capacity = 2 });
+        await Assert.That(await clients.Remove("A")).IsFalse();
+        var upper = await clients.Get("A", Options(), cancellationToken);
+        var lower = await clients.Get("a", Options(), cancellationToken);
+        await Assert.That(ReferenceEquals(upper, lower)).IsFalse();
+        await Assert.That(ReferenceEquals(upper, await clients.Get("A", cancellationToken: cancellationToken))).IsTrue();
+        await Assert.That(async () => await clients.Get("B", Options(), cancellationToken)).Throws<InvalidOperationException>();
+        await Assert.That(await clients.Remove("A")).IsTrue();
+        await clients.Get("B", Options(), cancellationToken);
+        await Assert.That(ReferenceEquals(lower, await clients.Get("a", cancellationToken: cancellationToken))).IsTrue();
+    }
+
+    [Test]
     public async ValueTask Concurrent_gets_share_one_client_and_disposal_rejects_new_work(CancellationToken cancellationToken)
     {
         var clients = new SignalRWebClients();

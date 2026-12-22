@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Soenneker.SignalR.Web.Client;
@@ -10,14 +11,16 @@ namespace Soenneker.SignalR.Web.Clients;
 
 public sealed class SignalRWebClients : ISignalRWebClients
 {
-    private readonly object _gate = new();
+    private static readonly SignalRWebClientsOptions _defaults = new();
+    private string? _singleId;
+    private ClientEntry? _single;
     private readonly Dictionary<string, ClientEntry> _clients = new(StringComparer.Ordinal);
     private readonly int _capacity;
     private readonly bool _rejectConflicts;
     private bool _disposed;
     private Task? _disposal;
 
-    public SignalRWebClients() : this(new SignalRWebClientsOptions()) { }
+    public SignalRWebClients() : this(_defaults) { }
 
     public SignalRWebClients(SignalRWebClientsOptions options)
     {
@@ -32,9 +35,9 @@ public sealed class SignalRWebClients : ISignalRWebClients
         // Registered identifiers were already validated. Keep removal waits and registration on the asynchronous path.
         if (options is null && id is not null && !cancellationToken.IsCancellationRequested)
         {
-            lock (_gate)
+            lock (_clients)
             {
-                if (!_disposed && _clients.TryGetValue(id, out ClientEntry? entry) && entry.Removal is null)
+                if (!_disposed && TryGetEntry(id, out ClientEntry? entry) && entry.Removal is null)
                     return new ValueTask<SignalRWebClient>(entry.Client);
             }
         }
@@ -49,10 +52,10 @@ public sealed class SignalRWebClients : ISignalRWebClients
         {
             cancellationToken.ThrowIfCancellationRequested();
             Task removing;
-            lock (_gate)
+            lock (_clients)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
-                if (_clients.TryGetValue(id, out ClientEntry? entry))
+                if (TryGetEntry(id, out ClientEntry? entry))
                 {
                     if (entry.Removal == null)
                     {
@@ -65,10 +68,10 @@ public sealed class SignalRWebClients : ISignalRWebClients
                 else
                 {
                     ArgumentNullException.ThrowIfNull(options);
-                    if (_clients.Count >= _capacity) throw new InvalidOperationException("The SignalR client collection is at capacity. Remove an unused client before adding another.");
+                    if ((_single is null ? _clients.Count : 1) >= _capacity) throw new InvalidOperationException("The SignalR client collection is at capacity. Remove an unused client before adding another.");
                     var configuration = (SignalRWebClientOptions)options.Clone();
                     var client = new SignalRWebClient(configuration);
-                    _clients.Add(id, new ClientEntry(client, configuration));
+                    AddEntry(id, new ClientEntry(client, configuration));
                     return client;
                 }
             }
@@ -76,15 +79,44 @@ public sealed class SignalRWebClients : ISignalRWebClients
         }
     }
 
+    // The private dictionary also serves as the lock. Keep one registration inline until a second identifier is added.
+    private bool TryGetEntry(string id, [NotNullWhen(true)] out ClientEntry? entry)
+    {
+        if (_single is null)
+            return _clients.TryGetValue(id, out entry);
+
+        entry = id == _singleId ? _single : null;
+        return entry is not null;
+    }
+
+    private void AddEntry(string id, ClientEntry entry)
+    {
+        if (_clients.Count == 0)
+        {
+            if (_single is null)
+            {
+                _singleId = id;
+                _single = entry;
+                return;
+            }
+
+            _clients.Add(_singleId!, _single);
+            _singleId = null;
+            _single = null;
+        }
+
+        _clients.Add(id, entry);
+    }
+
     public async ValueTask<bool> Remove(string id)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         Task removal;
         bool owner;
-        lock (_gate)
+        lock (_clients)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (!_clients.TryGetValue(id, out ClientEntry? entry)) return false;
+            if (!TryGetEntry(id, out ClientEntry? entry)) return false;
             owner = entry.Removal == null;
             removal = BeginRemove(id, entry);
         }
@@ -92,26 +124,36 @@ public sealed class SignalRWebClients : ISignalRWebClients
         return owner;
     }
 
-    private Task BeginRemove(string id, ClientEntry entry) => entry.Removal ??= Task.Run(async () =>
+    private Task BeginRemove(string id, ClientEntry entry) => entry.Removal ??= ScheduleRemoval(id, entry);
+
+    private Task ScheduleRemoval(string id, ClientEntry entry) => Task.Run(async () =>
     {
         try { await entry.Client.DisposeAsync().ConfigureAwait(false); }
         finally
         {
-            lock (_gate)
-                if (_clients.TryGetValue(id, out ClientEntry? current) && ReferenceEquals(current, entry)) _clients.Remove(id);
+            lock (_clients)
+            {
+                if (ReferenceEquals(_single, entry))
+                {
+                    _single = null;
+                    _singleId = null;
+                }
+                else if (_clients.TryGetValue(id, out ClientEntry? current) && ReferenceEquals(current, entry))
+                    _clients.Remove(id);
+            }
         }
     });
 
     public ValueTask DisposeAsync()
     {
-        lock (_gate)
+        lock (_clients)
         {
             if (_disposal != null) return new ValueTask(_disposal);
             _disposed = true;
             if (_clients.Count == 0)
             {
-                _disposal = Task.CompletedTask;
-                return ValueTask.CompletedTask;
+                _disposal = _single is null ? Task.CompletedTask : BeginRemove(_singleId!, _single);
+                return new ValueTask(_disposal);
             }
 
             var removals = new Task[_clients.Count];
